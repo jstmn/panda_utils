@@ -8,7 +8,33 @@ version = "0.1.0"
 description = "Pointcloud utils and control for the franka panda robot"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "anthropic",
+    # httpx2 (under the anthropic / openai SDKs) needs Brotli >= 1.2 to decode responses; Ubuntu's python3-brotli is 1.0.9
+    "brotli>=1.2",
+    "h5py",
+    "jrl2 @ git+https://github.com/jstmn/Jrl2.git",
+    "matplotlib",
+    "numpy",
+    "open3d",
+    "openai",
+    "opencv-python",
+    "pydantic",
+    "pyyaml",
+    "scipy",
+    "termcolor",
+    "viser",
+]
+
+[project.optional-dependencies]
+dev = [
+    "black",
+    "ruff",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/panda_utils"]
+
+# jrl2 is a git dependency, which hatchling refuses without this.
+[tool.hatch.metadata]
+allow-direct-references = true
