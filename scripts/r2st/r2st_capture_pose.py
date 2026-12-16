@@ -11,7 +11,6 @@ Nothing is written anywhere unless --out is given. The arm only moves while you 
 SpaceMouse.
 
 Usage:
-    source /opt/ros/humble/setup.bash
     source ~/anaconda3/bin/activate rmimic
     cd ~/Desktop/panda_utils
 

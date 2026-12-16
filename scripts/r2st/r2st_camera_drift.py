@@ -16,7 +16,7 @@ WHAT YOU SEE
 
     The readout is the median displacement of RANSAC-inlier SIFT matches. Under ~1 px is
     as good as this measurement gets; a few px is a real but small shift; tens of px means
-    the camera was knocked. At fx=912 (D435 at 1280x720), 4.5 px is about 0.28 deg, or
+    the camera was knocked. At fx=912, 4.5 px is about 0.28 deg, or
     5 mm of lateral error at 1 m.
 
 KEYS
@@ -25,8 +25,8 @@ KEYS
     q / ESC  quit
 
 USAGE
-    source /opt/ros/humble/setup.bash && source ~/anaconda3/bin/activate deoxys
-    python scripts/r2st/r2st_camera_drift.py \
+    TODO: the live stream was the D435 over ROS 2, which is gone; read a ZED with panda_utils.zed_camera
+    python scripts/r2st/r2st_camera_drift.py --key <dataset> \
         --h5 ~/Desktop/data/square60/square__09-07_01-01-34/traj_0.h5
 """
 
@@ -90,15 +90,11 @@ class Matcher:
 
 def main() -> int:
     import cv2
-    import rclpy
-    from rclpy.node import Node
-    from sensor_msgs.msg import Image
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--h5", type=Path, required=True, help="a recorded demo to compare against")
-    p.add_argument("--key", default="d435__color_image", help="dataset inside the h5 (default d435__color_image)")
+    p.add_argument("--key", required=True, help="dataset inside the h5, e.g. obs/sensor_data/zed2i/left/rgb")
     p.add_argument("--frame", type=int, default=0)
-    p.add_argument("--topic", default="/camera/d435/color/image_raw")
     p.add_argument("--mode", type=int, default=4, choices=[1, 2, 3, 4, 5], help="starting view (default 4, edges)")
     p.add_argument("--measure-every", type=float, default=1.0, help="seconds between displacement measurements")
     args = p.parse_args()
@@ -112,12 +108,8 @@ def main() -> int:
     matcher = Matcher()
     matcher.set_reference(ref_gray)
 
-    latest: dict[str, np.ndarray] = {}
-    rclpy.init()
-    node = Node("r2st_camera_drift")
-    node.create_subscription(
-        Image, args.topic,
-        lambda m: latest.__setitem__("rgb", np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, 3)), 10)
+    assert False, "need to update this script to read RGBDs from zed_camera.py"
+    latest: dict[str, np.ndarray] = {}  # must be kept filled with the newest live "rgb" frame
 
     mode = args.mode
     last_measure = 0.0
@@ -127,8 +119,7 @@ def main() -> int:
     print("waiting for frames ...")
 
     try:
-        while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.05)
+        while True:
             if "rgb" not in latest:
                 continue
             live = cv2.cvtColor(latest["rgb"], cv2.COLOR_RGB2BGR)
@@ -171,8 +162,6 @@ def main() -> int:
                 print("saved", out)
     finally:
         cv2.destroyAllWindows()
-        node.destroy_node()
-        rclpy.shutdown()
     return 0
 
 

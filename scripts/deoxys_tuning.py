@@ -2,15 +2,13 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime
-from time import time
+from time import monotonic, sleep, time
 import os
 from panda_utils.deoxys_controller import DeoxysController
-import rospy
-from sensor_msgs.msg import JointState
 from deoxys.franka_interface import FrankaInterface
 import numpy as np
 from termcolor import cprint
-from tf.transformations import euler_from_matrix
+from scipy.spatial.transform import Rotation
 import matplotlib
 from jrl.robots import Panda
 import threading
@@ -32,6 +30,27 @@ PI_ON_4 = np.pi / 4
 PI_ON_2 = np.pi / 2
 
 should_close = False
+
+
+def euler_from_matrix(matrix: np.ndarray) -> tuple[float, float, float]:
+    """Static-xyz Euler angles of a 3x3 or 4x4 matrix's rotation (tf.transformations.euler_from_matrix's default)."""
+    return tuple(Rotation.from_matrix(np.asarray(matrix)[:3, :3]).as_euler("xyz"))
+
+
+class Rate:
+    """A monotonic sleeper standing in for rospy.Rate."""
+
+    def __init__(self, hz: float):
+        self._period = 1.0 / float(hz)
+        self._next = monotonic() + self._period
+
+    def sleep(self) -> None:
+        now = monotonic()
+        if self._next > now:
+            sleep(self._next - now)
+            self._next += self._period
+        else:
+            self._next = now + self._period
 np.set_printoptions(linewidth=200, precision=4, suppress=True)
 
 
@@ -237,55 +256,6 @@ def plot_results(recording: Recording, name: str):
     os.system(f"xdg-open '{save_filepath}'")
 
 
-def joint_publish_thread_target(robot_interface: FrankaInterface):
-    np.set_printoptions(linewidth=200, precision=4, suppress=True)
-    pub = rospy.Publisher("panda/joint_states", JointState, queue_size=10)
-    joint_names = [
-        "panda_joint1",
-        "panda_joint2",
-        "panda_joint3",
-        "panda_joint4",
-        "panda_joint5",
-        "panda_joint6",
-        "panda_joint7",
-        "panda_finger_joint1",
-        "panda_finger_joint2",
-    ]
-    rate = rospy.Rate(60)
-
-    counter = 0
-    while not rospy.is_shutdown():
-
-        if should_close:
-            cprint(f"[joint_publish_thread_target] {should_close=} -> exiting", "green")
-            break
-
-        rate.sleep()
-        # try:
-        # Publish robot joint states
-        arm_q = robot_interface.last_q
-        last_gripper_q = robot_interface.last_gripper_q
-        if arm_q is None or last_gripper_q is None:
-            rospy.logwarn("Arm q_pos or gripper angle isn't available")
-            continue
-
-        gripper_angle = float(last_gripper_q) / 2.0
-        js_msg = JointState()
-        js_msg.header.stamp = rospy.Time.now()
-        js_msg.name = joint_names
-        assert isinstance(
-            gripper_angle, float
-        ), f"Gripper angle is not a float: {type(gripper_angle)=}, {gripper_angle=}"
-        js_msg.position = arm_q.tolist() + [gripper_angle, gripper_angle]
-        js_msg.velocity = robot_interface.last_dq.tolist() + [0.0, 0.0]
-        js_msg.effort = [0.0] * 9
-        pub.publish(js_msg)
-
-        if counter % 300 == 0:
-            rospy.loginfo(f"Arm q_pos: {arm_q}")
-        counter += 1
-
-
 class DeoxysControllerTester:
 
     def __init__(self, franka_interface: FrankaInterface, launch_viser: bool):
@@ -308,7 +278,7 @@ class DeoxysControllerTester:
 
     def recording_thread_target(self):
         rate_hz = 500
-        rate = rospy.Rate(rate_hz)
+        rate = Rate(rate_hz)
         global should_close
         am_recording = False
         t_recording_start = time()
@@ -812,13 +782,6 @@ def main(deoxys_interface_cfg: str, dont_plot: bool, method: str, launch_viser: 
     """
     global should_close
 
-    def shutdown_handler():
-        global should_close
-        cprint("Shutting down...", "green")
-        should_close = True
-
-    rospy.init_node("franka_mpc_node", anonymous=True)
-    rospy.on_shutdown(shutdown_handler)
     franka_interface = FrankaInterface(deoxys_interface_cfg, use_visualizer=False)
     controller = DeoxysControllerTester(franka_interface, launch_viser=launch_viser)  # noqa: F841
     # __init__ takes a few seconds so we warmstart it here.
@@ -836,10 +799,11 @@ def main(deoxys_interface_cfg: str, dont_plot: bool, method: str, launch_viser: 
     ]
     reset_joints_to(franka_interface, reset_joint_positions)
 
-    # Start the joint state publisher thread
-    # joint_publish_thread = threading.Thread(target=joint_publish_thread_target, args=(franka_interface,))
-    # joint_publish_thread.start()
-    eval(f"controller.{method}(plot_results={not dont_plot})")
+    try:
+        eval(f"controller.{method}(plot_results={not dont_plot})")
+    except KeyboardInterrupt:
+        cprint("Shutting down...", "green")
+    should_close = True  # stops the recording thread
 
     print("Exiting")
     controller.exit()

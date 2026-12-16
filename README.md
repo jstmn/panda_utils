@@ -20,7 +20,6 @@ Almost always I recommend using [uv](https://docs.astral.sh/uv/) or [pixi](https
 sudo apt install libhidapi-hidraw0 libhidapi-libusb0
 echo "DEOXYS_DIR='/PATH/TO/deoxys_control'" >> ~/.bashrc; source ~/.bashrc
 echo "PYTHONPATH='$PYTHONPATH:$DEOXYS_DIR/deoxys/'" >> ~/.bashrc; source ~/.bashrc
-echo "ROS_WS='/PATH/TO/ROS2_WS'" >> ~/.bashrc; source ~/.bashrc
 
 # Create the 'panda_utils' conda env:
 conda create -n panda_utils python=3.10 -y
@@ -33,6 +32,9 @@ pip install -U -r ${DEOXYS_DIR}/deoxys/requirements.txt
 pip install 'protobuf<=3.20.0'  # This will give warnings/errors, that's fine
 pip install -e ${DEOXYS_DIR}/deoxys
 pip install -e .
+# ZED Python SDK (pyzed), for scripts/log_demonstration.py. Needs ZED SDK 5.6 (CUDA 12) installed in /usr/local/zed:
+# the wheel's version must match it. Not /usr/local/zed/get_python_api.py, which can install into the wrong python.
+pip install https://download.stereolabs.com/zedsdk/5.6/whl/linux_x86_64/pyzed-5.6-cp310-cp310-linux_x86_64.whl
 ```
 
 
@@ -43,24 +45,16 @@ pip install -e .
 
 ``` bash
 
-# in every new terminal:
-conda activate panda_utils; source /opt/ros/humble/setup.bash; source ~/Desktop/ros2_ws/install/setup.bash
-
-# Terminal 1 - ZED cameras - Stop with `bash scripts/stop_zed.sh`
-# Resolution is VGA (672x376 @ 30fps, RGB + depth). launch_all.sh can't override it: to change, set
-# `grab_resolution` (HD2K | HD1080 | HD720 | VGA) in ~/Desktop/ros2_ws/src/zed-ros2-wrapper/zed_wrapper/config/{zed,zed2i,zedm}.yaml,
-# then rebuild: (cd ~/Desktop/ros2_ws && colcon build --packages-select zed_wrapper)
-# CAMS="zed zed2i zedm" bash ~/Desktop/ros2_ws/zed_tools/launch_all.sh
-CAMS="zed zed2i" bash ~/Desktop/ros2_ws/zed_tools/launch_all.sh
-
-
-# Terminal 2 - Teleoperation + log demonstrations [Option 1]
+# Teleoperation + log demonstrations [Option 1]. No ROS: the logger opens the ZEDs itself with the ZED SDK
+# (src/panda_utils/zed_camera.py), each in its own process, at --zed_resolution (default VGA, 672x376) and 30 fps.
+# The ZED ROS wrapper must not be running, since it holds the cameras: stop it with `bash scripts/stop_zed.sh`.
+conda activate panda_utils
 python scripts/log_demonstration.py \
   --output_dir /home/res1/Desktop/real2sim-toolkit/data/Oct27_2026_datacollect --description PickGreenCube_5x5x5cm \
   --recording_rate_hz 20.0 --camera_ids zed zed2i --zed_resolution VGA --show-camera-feed
   # --recording_rate_hz 20.0 --camera_ids zed zed2i zedm --zed_resolution VGA --show-camera-feed
 
-# Terminal 2 - Teleoperation [Option 2]
+# Teleoperation only [Option 2]
 python scripts/run_teleop.py
 ```
 
@@ -76,15 +70,16 @@ its stereo pair. All datasets share one frame index; `*` marks extras beyond the
 | `obs/qpos`, `obs/qvel`* | `(T, 9)` float64 | `panda_joint1..7`, `panda_finger_joint1/2`. `(T, 7)` with `--no-gripper` |
 | `obs/sensor_data/<cam>/timestamp_ms` | `(T,)` float64 | When the logger took sample `i`. Same for every camera. `<cam>` is the `--camera_ids` name |
 | `obs/sensor_data/<cam>/left/rgb` | `(T, H, W, 3)` uint8 | Rectified left RGB, gzip 1 |
-| `obs/sensor_data/<cam>/left/depth_noisy` | `(T, H, W)` uint16 | The ZED's own depth, mm, registered to `left/rgb` (unproject with the left K), gzip 1 |
-| `obs/sensor_data/<cam>/right/rgb` | `(T, H, W, 3)` uint8 | Rectified right RGB, gzip 1. ZEDs only |
-| `.../{left/rgb,left/depth_noisy*,right/rgb}_timestamp_ms` | `(T,)` float64 | Capture time of that frame. Left and right of a sample share one stamp |
+| `obs/sensor_data/<cam>/left/depth_noisy` | `(T, H, W)` uint16 | The ZED's own depth (`--zed-depth-mode`, default `NEURAL`), mm, 0 = invalid, registered to `left/rgb` (unproject with the left K), gzip 1 |
+| `obs/sensor_data/<cam>/right/rgb` | `(T, H, W, 3)` uint8 | Rectified right RGB, gzip 1 |
+| `.../{left/rgb,left/depth_noisy*,right/rgb}_timestamp_ms` | `(T,)` float64 | Capture time of that frame (ZED SDK image timestamp). Left, right and depth of a sample come from one grab and share one stamp |
 | `obs/robot_arm_ns`*, `obs/robot_gripper_ns`* | `(T,)` int64 | Franka's own clocks (ns since boot, 1 ms resolution). Only comparable with themselves |
 
 `*_timestamp_ms` are host wall clock, Unix-epoch ms. Root attrs: `zed_resolution`, `timezone`, `start_time_local`,
 `end_time_local`, `duration_s`. Without depth (`--no-depth`, `--no-depth-cameras`) a camera fails the noisy-depth
-validator; a RealSense camera (no right eye) fails the stereo one. Also written per demo: `<stem>_timing.json`,
-`<cam>_camera_info.json` (rectified intrinsics keyed `left`, `depth_noisy`, `right`; `right.p[3] = -fx * baseline`), and
+validator. Also written per demo: `<stem>_timing.json`,
+`<cam>_camera_info.json` (the ZED SDK's rectified intrinsics in ROS CameraInfo fields, keyed `left`, `depth_noisy`,
+`right`; `right.p[3] = -fx * baseline`), and
 `images/` (a preview every 10th sample).
 
 

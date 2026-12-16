@@ -1,23 +1,11 @@
-"""ACT-CLIP policy inference with ZED cameras (ROS 2).
+"""ACT-CLIP policy inference with ZED cameras.
+
+TODO: cameras were read over ROS 2, which is gone; read them with panda_utils.zed_camera.
 
 Same policy, same temporal ensembling, same gripper hysteresis, same JOINT_IMPEDANCE
-control as the old ROS 1 script. Camera source is ZED.
-
-What changed vs the ROS 1 script:
-  * ROS 1 (rospy) -> ROS 2 (rclpy). Only Humble is installed on this machine, so
-    rospy.Rate / rospy.is_shutdown / rospy.on_shutdown are replaced by a local Rate
-    helper, an rclpy.ok() check and a finally-block shutdown.
-  * panda_utils.rgb_subscriber.RGBSubscriber (RealSense, ROS 1) -> the ZedRGBSubscriber
-    node below, subscribing to the topics that zed_tools/launch_all.sh publishes:
-    `namespace:=zed_multi camera_name:=<name>` gives /zed_multi/<cam>/rgb/image_rect_color.
-    NOTE: src/panda_utils/rgb_subscriber_ros2_zed.py uses the stock single-camera
-    convention (/zed_<id>/zed_node/...) which does NOT match this rig's launcher.
-    Override with --topic-template if your launch differs; --list-topics shows what is live.
-  * ZED colour is bgra8; converted to uint8 RGB exactly as log_demonstration.py does,
-    so the images fed to the policy match the images that were recorded for training.
-  * Does not import panda_utils.constants / .utils / .deoxys_controller: all three pull
-    in ROS 1 (rospy) and open3d and are unimportable here. The few values needed
-    (interface cfg path, reset joints, deoxys-ready wait) are inlined below.
+control as the old ROS 1 script. Images fed to the policy must be uint8 RGB, as
+log_demonstration.py records them. Does not import panda_utils.constants / .utils /
+.deoxys_controller (they pull in ROS 1 and open3d); the few values needed are inlined below.
 
 CAMERA ORDER MATTERS. The training HDF5s store the cameras as `zed__color_image`,
 `zed2i__color_image` and `zedm__color_image`, i.e. under the literal ZED names, and
@@ -33,18 +21,10 @@ scripts/zed_view_calibration.py --classify re-derives this from the data.)
 The startup banner prints the resulting role -> ZED mapping; check it before trusting a
 rollout. A silently permuted camera stack produces confident, wrong actions.
 
-Cameras must already be running:
-    bash ~/Desktop/ros2_ws/zed_tools/launch_all.sh
 Robot must already be running on the NUC (see README_SETUP.md).
 
 Usage:
-    source /opt/ros/humble/setup.bash
-    source ~/Desktop/ros2_ws/install/setup.bash
-    source ~/anaconda3/bin/activate deoxys
-
     python scripts/act_clip_inference.py --camera_ids zed zed2i zedm
-
-    python scripts/act_clip_inference.py --list-topics    # discover live camera topics
 """
 
 from __future__ import annotations
@@ -57,12 +37,8 @@ import time
 from pathlib import Path
 
 import numpy as np
-import rclpy
 import torch
 import torchvision.transforms as T
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image
 from termcolor import cprint
 
 from deoxys.experimental.motion_utils import reset_joints_to
@@ -77,7 +53,7 @@ np.set_printoptions(precision=8, suppress=True, linewidth=200)
 
 
 # --------------------------------------------------------------------------------------
-# Constants inlined from panda_utils (that package imports rospy and is unusable on ROS 2)
+# Constants inlined from panda_utils (that package imports rospy)
 # --------------------------------------------------------------------------------------
 
 # panda_utils.deoxys_controller.RESET_JOINT_POSITIONS
@@ -91,10 +67,6 @@ STARTING_CONFIGS = {
     ],
     "default".upper(): RESET_JOINT_POSITIONS,
 }
-
-# zed_tools/launch_all.sh launches with namespace:=zed_multi, camera_name:=<zed|zed2i|zedm>.
-DEFAULT_TOPIC_TEMPLATE = "/zed_multi/{cam}"
-COLOR_SUFFIX = "rgb/image_rect_color"
 
 # The camera roles the checkpoint was trained with, in model-input order.
 TRAINING_CAMERA_ROLES = ["zed", "zed2i", "zedm"]
@@ -136,16 +108,11 @@ class Args:
     #lang_instruction = " "
 
 # --------------------------------------------------------------------------------------
-# ROS 2 helpers
+# Helpers
 # --------------------------------------------------------------------------------------
 
 class Rate:
-    """rospy.Rate replacement.
-
-    rclpy.Rate needs a spinning executor to tick, and this script already runs its own
-    spin thread for the camera node; a plain monotonic sleeper avoids that coupling and
-    behaves the same as rospy.Rate for the loops here.
-    """
+    """A monotonic sleeper standing in for rospy.Rate."""
 
     def __init__(self, hz: float):
         self._period = 1.0 / float(hz)
@@ -160,98 +127,6 @@ class Rate:
         else:
             # Overran the period: resynchronise instead of spiralling into catch-up.
             self._next = now + self._period
-
-
-def make_qos(best_effort: bool) -> QoSProfile:
-    """QoS for ZED image topics.
-
-    The wrapper defaults to RELIABLE. A RELIABLE subscriber never receives from a
-    BEST_EFFORT publisher, which shows up as "no data" with no error at all - hence the
-    --qos-best-effort escape hatch.
-    """
-    return QoSProfile(
-        reliability=ReliabilityPolicy.BEST_EFFORT if best_effort else ReliabilityPolicy.RELIABLE,
-        history=HistoryPolicy.KEEP_LAST,
-        depth=10,
-        durability=DurabilityPolicy.VOLATILE,
-    )
-
-
-def decode_color(msg: Image) -> np.ndarray:
-    """ZED colour Image -> HxWx3 uint8 RGB.
-
-    Identical to log_demonstration.decode_color so inference sees exactly the pixel
-    convention the demonstrations were recorded in.
-    """
-    buf = np.frombuffer(msg.data, dtype=np.uint8)
-    if msg.encoding in ("bgra8", "rgba8"):
-        img = buf.reshape(msg.height, msg.width, 4)
-        img = img[:, :, [2, 1, 0]] if msg.encoding == "bgra8" else img[:, :, :3]
-    elif msg.encoding in ("bgr8", "rgb8"):
-        img = buf.reshape(msg.height, msg.width, 3)
-        if msg.encoding == "bgr8":
-            img = img[:, :, ::-1]
-    else:
-        raise ValueError(f"unsupported colour encoding: {msg.encoding}")
-    return np.ascontiguousarray(img)
-
-
-class ZedRGBSubscriber(Node):
-    """ROS 2 stand-in for panda_utils.rgb_subscriber.RGBSubscriber.
-
-    Same surface the inference loop used before: latest_rgb(cam_id) returns the most
-    recent frame or None.
-    """
-
-    def __init__(self, camera_ids: list[str], topic_template: str, best_effort: bool):
-        super().__init__("act_clip_inference_cameras")
-        for cam_id in camera_ids:
-            assert "_" not in cam_id, f"Camera id cannot contain underscore: {cam_id}"
-
-        self._camera_ids = list(camera_ids)
-        self._latest: dict[str, np.ndarray | None] = {c: None for c in camera_ids}
-        self._lock = threading.Lock()
-
-        qos = make_qos(best_effort)
-        self._subscribers = []
-        for cam_id in camera_ids:
-            ns = topic_template.format(cam=cam_id).rstrip("/")
-            topic = f"{ns}/{COLOR_SUFFIX}"
-            self._subscribers.append(
-                self.create_subscription(Image, topic,
-                                         lambda m, c=cam_id: self._color_cb(m, c), qos)
-            )
-            cprint(f"   subscribed: {topic}", "white")
-
-    def _color_cb(self, msg: Image, cam_id: str) -> None:
-        try:
-            img = decode_color(msg)
-        except ValueError as exc:
-            self.get_logger().warn(f"{cam_id}: {exc}")
-            return
-        with self._lock:
-            self._latest[cam_id] = img
-
-    def latest_rgb(self, cam_id: str) -> np.ndarray | None:
-        with self._lock:
-            return self._latest[cam_id]
-
-    def wait_for_frames(self, timeout_s: float = 20.0) -> bool:
-        cprint(f"⏳ Waiting for first colour frames from: {self._camera_ids}", "cyan")
-        deadline = time.time() + timeout_s
-        while time.time() < deadline:
-            missing = [c for c in self._camera_ids if self.latest_rgb(c) is None]
-            if not missing:
-                cprint("✅ All cameras streaming", "green")
-                return True
-            time.sleep(0.2)
-
-        missing = [c for c in self._camera_ids if self.latest_rgb(c) is None]
-        cprint(f"❌ No frames from: {missing} after {timeout_s:.0f}s", "red")
-        cprint("   Check the cameras are up:  bash ~/Desktop/ros2_ws/zed_tools/verify.sh", "red")
-        cprint("   Check topic names:         python scripts/act_clip_inference.py --list-topics", "red")
-        cprint("   If topics exist but no data arrives, retry with --qos-best-effort", "red")
-        return False
 
 
 def wait_for_deoxys_ready(robot: FrankaInterface, timeout_s: float = 10.0,
@@ -399,27 +274,6 @@ def np_array_to_hash(arr: np.ndarray) -> int:
     return np.sum(arr)
 
 
-def list_topics() -> int:
-    """Print live camera-ish topics so topic-name mismatches are obvious."""
-    rclpy.init(args=None)
-    node = rclpy.create_node("act_clip_inference_topic_lister")
-    time.sleep(2.0)  # discovery needs a moment
-    names = sorted(n for n, _ in node.get_topic_names_and_types())
-    cam = [n for n in names if any(k in n.lower() for k in ("zed", "image", "camera_info"))]
-    cprint("\nLive camera-related topics:", "cyan")
-    if cam:
-        for n in cam:
-            print(f"   {n}")
-    else:
-        cprint("   (none found - are the cameras running?)", "yellow")
-        cprint("   bash ~/Desktop/ros2_ws/zed_tools/launch_all.sh", "yellow")
-    cprint(f"\nExpected pattern: {DEFAULT_TOPIC_TEMPLATE.format(cam='<id>')}/{COLOR_SUFFIX}", "cyan")
-    cprint("Override with --topic-template if yours differ.\n", "cyan")
-    node.destroy_node()
-    rclpy.shutdown()
-    return 0
-
-
 # --------------------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------------------
@@ -430,8 +284,6 @@ def main() -> int:
     parser.add_argument("--camera_ids", type=str, nargs="*", default=None,
                         help=("ZED camera names as launched, IN THE MODEL'S CAMERA ORDER "
                               f"({', '.join(TRAINING_CAMERA_ROLES)}). e.g. zed zed2i zedm"))
-    parser.add_argument("--topic-template", type=str, default=DEFAULT_TOPIC_TEMPLATE,
-                        help=f"namespace template, '{{cam}}' substituted (default: {DEFAULT_TOPIC_TEMPLATE})")
     parser.add_argument("--checkpoint_path", type=str, default=None,
                         help="override Args.checkpoint_path")
     parser.add_argument("--lang_instruction", type=str, default=None,
@@ -450,13 +302,7 @@ def main() -> int:
                               "--gripper-fill-value."))
     parser.add_argument("--gripper-fill-value", type=float, default=0.04,
                         help="gripper finger position used in the state vector when --no-gripper")
-    parser.add_argument("--qos-best-effort", action="store_true",
-                        help="use BEST_EFFORT QoS if topics exist but no frames arrive")
-    parser.add_argument("--list-topics", action="store_true", help="list live topics and exit")
     cli = parser.parse_args()
-
-    if cli.list_topics:
-        return list_topics()
 
     args = Args()
     if cli.camera_ids:
@@ -480,7 +326,7 @@ def main() -> int:
     interface_cfg = cli.interface_cfg or f"{project_dir}/configs/charmander.yml"
 
     cprint("\n" + "=" * 60, "cyan")
-    cprint("🤖 ACT-CLIP Inference (ZED / ROS 2)", "cyan", attrs=["bold"])
+    cprint("🤖 ACT-CLIP Inference (ZED)", "cyan", attrs=["bold"])
     cprint("=" * 60, "cyan")
     cprint(f"Checkpoint : {args.checkpoint_path}", "white")
     cprint(f"Instruction: {args.lang_instruction}", "white")
@@ -493,40 +339,14 @@ def main() -> int:
         cprint(f"   [{i}] {role:<6} -> {cam_id}", "yellow")
     cprint("=" * 60 + "\n", "cyan")
 
-    rclpy.init(args=None)
-
-    running = True
     RESETTING = False
     SHUTDOWN = False
     # Shared with the control thread. A one-element list keeps the write visible to the
     # thread without a `global` in a function-scoped main().
     action_holder: list[np.ndarray | None] = [None]
 
-    rgb_subscriber = ZedRGBSubscriber(camera_ids, cli.topic_template, cli.qos_best_effort)
-
-    def spin_target() -> None:
-        while running and rclpy.ok():
-            rclpy.spin_once(rgb_subscriber, timeout_sec=0.05)
-
-    spin_thread = threading.Thread(target=spin_target, daemon=True)
-    spin_thread.start()
-
-    def stop_spin() -> None:
-        """Stop the spin thread and wait for it to leave spin_once.
-
-        destroy_node() while the thread is inside spin_once() frees the wait set out from
-        under it - rclpy raises InvalidHandle from the daemon thread, or rcl touches freed
-        memory. The join must happen first.
-        """
-        nonlocal running
-        running = False
-        spin_thread.join(timeout=2.0)
-
-    if not rgb_subscriber.wait_for_frames():
-        stop_spin()
-        rgb_subscriber.destroy_node()
-        rclpy.shutdown()
-        return 1
+    assert False, "need to update this script to read RGBDs from zed_camera.py"
+    rgb_subscriber = None  # must provide latest_rgb(cam_id), as the ROS 2 ZedRGBSubscriber did
 
     inference_node = ACTRealInference(args.checkpoint_path, args, device=cli.device)
     franka_interface = FrankaInterface(interface_cfg, use_visualizer=False)
@@ -535,10 +355,7 @@ def main() -> int:
     # controller_cfg = YamlConfig("configs/joint-impedance-controller.yml").as_easydict()
 
     if not wait_for_deoxys_ready(franka_interface, need_gripper=has_gripper):
-        stop_spin()
         franka_interface.close()
-        rgb_subscriber.destroy_node()
-        rclpy.shutdown()
         return 1
 
     reset_joints_to(franka_interface, STARTING_CONFIGS[args.starting_qpos_alias.upper()],
@@ -565,7 +382,7 @@ def main() -> int:
         GRIPPER_CLOSE_CMD = 1
         GRIPPER_OPEN_CMD = -1
 
-        while not SHUTDOWN and rclpy.ok():
+        while not SHUTDOWN:
             CONTROL_RATE.sleep()
 
             action = action_holder[0]
@@ -632,7 +449,7 @@ def main() -> int:
     cprint("Running policy 🏁", "yellow")
 
     try:
-        while rclpy.ok() and not SHUTDOWN:
+        while not SHUTDOWN:
             rgbs = [rgb_subscriber.latest_rgb(cid) for cid in camera_ids]
             if any(rgb is None for rgb in rgbs):
                 assert False, "rgb is None"
@@ -704,10 +521,6 @@ def main() -> int:
             franka_interface.close()
         except Exception:  # noqa: BLE001
             pass
-        stop_spin()
-        rgb_subscriber.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
 
     return exit_code
 

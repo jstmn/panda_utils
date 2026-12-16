@@ -1,12 +1,10 @@
-import rospy
 import os
 from datetime import datetime
 import threading
 import torch
 import numpy as np
 import torchvision.transforms as T
-from std_msgs.msg import Float64MultiArray
-from time import sleep, time
+from time import monotonic, sleep, time
 from panda_utils.imitation_learning.act.detr_vae import DETRVAE, build_encoder
 from panda_utils.imitation_learning.act.backbone import build_backbone
 from panda_utils.imitation_learning.act.transformer import build_transformer
@@ -15,7 +13,6 @@ import cv2
 
 from deoxys.franka_interface import FrankaInterface
 from deoxys.utils.config_utils import get_default_controller_config
-from panda_utils.rgb_subscriber import RGBSubscriber
 from panda_utils.constants import DEFAULT_DEOXYS_INTERFACE_CFG
 from panda_utils.deoxys_controller import RESET_JOINT_POSITIONS
 from panda_utils.utils import wait_for_deoxys_ready
@@ -195,13 +192,27 @@ class Agent_Inference(torch.nn.Module):
         return a_hat
 
 
+class Rate:
+    """A monotonic sleeper standing in for rospy.Rate."""
+
+    def __init__(self, hz: float):
+        self._period = 1.0 / float(hz)
+        self._next = monotonic() + self._period
+
+    def sleep(self) -> None:
+        now = monotonic()
+        if self._next > now:
+            sleep(self._next - now)
+            self._next += self._period
+        else:
+            self._next = now + self._period
+
+
 if __name__ == "__main__":
-    rospy.init_node("maniskill_act_inference", anonymous=False)
-    
     args = Args()
 
-    # 2. 로거 및 컨트롤러 초기화
-    rgb_subscriber = RGBSubscriber(camera_ids=[args.camera_id])
+    assert False, "need to update this script to read RGBDs from zed_camera.py"
+    rgb_subscriber = None  # must provide latest_rgb(camera_id), as panda_utils.rgb_subscriber.RGBSubscriber did
 
             # 3. 추론 노드 생성
     inference_node = ACTRealInference(args.checkpoint_path, args)
@@ -220,12 +231,6 @@ if __name__ == "__main__":
     SHUTDOWN = False
     action = None
 
-    def _on_shutdown():
-        global SHUTDOWN
-        SHUTDOWN = True
-
-    rospy.on_shutdown(_on_shutdown)
-
 
     def control_loop():
         global SHUTDOWN
@@ -237,11 +242,8 @@ if __name__ == "__main__":
         GRIPPER_CLOSE_CMD = 1
         GRIPPER_OPEN_CMD = -1
 
-        while not SHUTDOWN and not rospy.is_shutdown():
-            try:
-                CONTROL_RATE.sleep()
-            except rospy.ROSInterruptException:
-                break
+        while not SHUTDOWN:
+            CONTROL_RATE.sleep()
 
             if action is None:
                 continue
@@ -272,8 +274,8 @@ if __name__ == "__main__":
                 break
 
     r = 15
-    INFERENCE_RATE = rospy.Rate(r)
-    CONTROL_RATE = rospy.Rate(r)
+    INFERENCE_RATE = Rate(r)
+    CONTROL_RATE = Rate(r)
     control_thread = threading.Thread(target=control_loop, daemon=True)
     control_thread.start()
 
@@ -281,7 +283,7 @@ if __name__ == "__main__":
     prev_time = None
 
     try:
-        while not rospy.is_shutdown():
+        while not SHUTDOWN:
             rgb = rgb_subscriber.latest_rgb(args.camera_id)
             q_desired = franka_interface.last_q_d
             arm_q = franka_interface.last_q
@@ -292,11 +294,7 @@ if __name__ == "__main__":
                     f"arm_q: {arm_q} is None, arm_dq: {arm_dq} is None, "
                     f"last_gripper_q: {last_gripper_q} is None"
                 )
-                try:
-                    INFERENCE_RATE.sleep()
-                except rospy.ROSInterruptException:
-                    print("[act_inference] rate.sleep() exception")
-                    break
+                INFERENCE_RATE.sleep()
                 continue
 
 
@@ -308,11 +306,8 @@ if __name__ == "__main__":
             state = np.concatenate([last_q, last_dq]).astype(np.float32)
             action = inference_node.get_real_action(rgb, state)
 
-            try:
-                INFERENCE_RATE.sleep()
-            except rospy.ROSInterruptException:
-                break
-    except (KeyboardInterrupt, rospy.ROSInterruptException):
+            INFERENCE_RATE.sleep()
+    except KeyboardInterrupt:
         pass
     finally:
         SHUTDOWN = True

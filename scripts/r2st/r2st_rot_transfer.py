@@ -24,7 +24,6 @@ worth leaving in the sweep as a drift control: whatever it reports is the noise 
 everything else.
 
 Usage:
-    source /opt/ros/humble/setup.bash
     source ~/anaconda3/bin/activate rmimic
     cd ~/Desktop/panda_utils
 

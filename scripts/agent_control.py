@@ -14,7 +14,7 @@ Safety: steps are capped at --max_translation_cm / --max_rotation_deg and target
 panda_utils.constants.WORKSPACE_BOUNDS (with z >= --min_ee_height_cm). There is NO collision checking against
 objects or the arm itself. Keep a hand on the E-stop.
 
-Cameras must already be running (bash ~/Desktop/ros2_ws/zed_tools/launch_all.sh), and deoxys on the NUC (see
+TODO: cameras were read over ROS 2, which is gone; read them with panda_utils.zed_camera. Deoxys must run on the NUC (see
 README_SETUP.md). Claude models (claude-*) use ANTHROPIC_API_KEY (or an `ant auth login` profile); OpenAI models
 (gpt-*, o<N>*) require OPENAI_API_KEY to be set in the shell environment.
 
@@ -44,7 +44,6 @@ import argparse
 import json
 import re
 import sys
-import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -53,7 +52,6 @@ import anthropic
 import cv2
 import numpy as np
 import openai
-import rclpy
 from deoxys.franka_interface import FrankaInterface
 from termcolor import cprint
 
@@ -80,7 +78,6 @@ from panda_utils.agent_control.viewer import (
     AgentViewer,
 )
 from panda_utils.constants import RESET_JOINT_POSITIONS, WORKSPACE_BOUNDS
-from panda_utils.ros2_cameras import CAMERA_LAYOUTS, CameraSubscriber
 from panda_utils.utils import (
     RobotNotMovingError,
     reset_joints_verified,
@@ -95,7 +92,7 @@ OBSERVATION_SETTLE_S = 0.2
 CAMERA_TIMEOUT_S = 5.0
 
 
-def take_observation(cams: CameraSubscriber, robot: FrankaInterface) -> Observation:
+def take_observation(cams, robot: FrankaInterface) -> Observation:
     T_base_ee = np.array(robot.last_eef_pose)
     images = {cam_id: cams.latest_rgb(cam_id) for cam_id in cams.camera_ids}
     gripper = robot.last_gripper_q
@@ -129,8 +126,8 @@ def main() -> int:
         type=str,
         nargs="+",
         required=True,
-        choices=sorted(CAMERA_LAYOUTS),
-        help="cameras as launched",
+        choices=("zed", "zed2i", "zedm"),
+        help="ZED cameras, by name",
     )
     parser.add_argument("--task-description", type=str, required=True, help="task description given to the model")
     parser.add_argument(
@@ -173,7 +170,6 @@ def main() -> int:
 
     if args.history_length < 1:
         parser.error("--history_length must be >= 1")
-    camera_layouts = {cam_id: CAMERA_LAYOUTS[cam_id] for cam_id in args.camera_ids}
 
     ws_lo = np.array(
         [
@@ -209,7 +205,7 @@ def main() -> int:
     cprint(f"Model    : {args.model}" + (f" (effort {args.effort})" if args.effort else ""), "white")
     cprint(f"Task     : {args.task_description}", "white")
     cprint(f"Frame    : {args.action_reference_frame}   history: {args.history_length}", "white")
-    cprint(f"Cameras  : {list(camera_layouts)}", "white")
+    cprint(f"Cameras  : {list(args.camera_ids)}", "white")
     cprint(
         f"Limits   : {args.max_translation_cm:g} cm, {args.max_rotation_deg:g} deg per step; "
         f"workspace {np.round(ws_lo, 3)} .. {np.round(ws_hi, 3)} m",
@@ -222,7 +218,7 @@ def main() -> int:
         "white" if confirm else "yellow",
     )
     viewer = AgentViewer(
-        list(camera_layouts),
+        list(args.camera_ids),
         args.history_length,
         agent.system_prompt,
         port=args.viser_port,
@@ -237,15 +233,8 @@ def main() -> int:
     )
     cprint("=" * 60 + "\n", "cyan")
 
-    rclpy.init(args=None)
-    cams = CameraSubscriber(camera_layouts)
-    running = True
-
-    def spin_target() -> None:
-        while running and rclpy.ok():
-            rclpy.spin_once(cams, timeout_sec=0.05)
-
-    threading.Thread(target=spin_target, daemon=True).start()
+    assert False, "need to update this script to read RGBDs from zed_camera.py"
+    cams = None  # must provide camera_ids and latest_rgb(cam_id), as ROS 2's CameraSubscriber did
 
     robot = FrankaInterface(args.interface_cfg, use_visualizer=False)
 
@@ -460,7 +449,6 @@ def main() -> int:
         status = f"{agent.provider} API error: {exc}"
         exit_code = 1
     finally:
-        running = False
         if recorder is not None:
             recorder.stop()  # before the camera node goes away; finalizes the file on every exit path
             cprint(f"🎥 Video saved to {recorder.path}", "white")
@@ -473,9 +461,6 @@ def main() -> int:
             robot.close()
         except Exception:  # noqa: BLE001, S110 - never mask the original failure during cleanup
             pass
-        cams.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
         cprint(f"📁 Logs in {run_dir}", "white")
         cprint(f"💰 Estimated model cost this run: ${run_cost_usd:.4f}", "white")
         viewer.disable_reset()
