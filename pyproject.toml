@@ -12,6 +12,8 @@ dependencies = [
     "anthropic",
     # httpx2 (under the anthropic / openai SDKs) needs Brotli >= 1.2 to decode responses; Ubuntu's python3-brotli is 1.0.9
     "brotli>=1.2",
+    # deoxys' YamlConfig.as_easydict() needs nested OrderedDicts converted, which easydict 1.15 no longer does
+    "easydict==1.13",
     "h5py",
     "jrl2 @ git+https://github.com/jstmn/Jrl2.git",
     "matplotlib",

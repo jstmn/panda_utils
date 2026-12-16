@@ -44,13 +44,10 @@ pip install https://download.stereolabs.com/zedsdk/5.6/whl/linux_x86_64/pyzed-5.
 ## Data collection
 
 ``` bash
-
-# Teleoperation + log demonstrations [Option 1]. No ROS: the logger opens the ZEDs itself with the ZED SDK
-# (src/panda_utils/zed_camera.py), each in its own process, at --zed_resolution (default VGA, 672x376) and 30 fps.
-# The ZED ROS wrapper must not be running, since it holds the cameras: stop it with `bash scripts/stop_zed.sh`.
+# Teleoperation + log demonstrations [Option 1]
 conda activate panda_utils
 python scripts/log_demonstration.py \
-  --output_dir /home/res1/Desktop/real2sim-toolkit/data/Oct27_2026_datacollect --description PickGreenCube_5x5x5cm \
+  --output_dir /home/jm/Desktop/data/ --description Dec16_calibration \
   --recording_rate_hz 20.0 --camera_ids zed zed2i --zed_resolution VGA --show-camera-feed
   # --recording_rate_hz 20.0 --camera_ids zed zed2i zedm --zed_resolution VGA --show-camera-feed
 
