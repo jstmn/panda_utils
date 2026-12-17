@@ -138,8 +138,8 @@ class CollisionChecker:
     """Self collisions, and collisions with the table, for a jrl2 model of the arm (collision geometry)."""
 
     def __init__(self, robot_name: str, workspace_bounds: WorkspaceBounds):
-        from jrl2.collision_detection_single_scene import SingleSceneCollisionChecker
-        from jrl2.math_utils import get_translated_pose
+        from jrl2.collisions import SingleSceneCollisionChecker
+        from jrl2.types import get_translated_pose
         from jrl2.robots import get_robot_by_name
         from trimesh.primitives import Box
 

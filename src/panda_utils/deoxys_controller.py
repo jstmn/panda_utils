@@ -13,10 +13,10 @@ import matplotlib.pyplot as plt
 import open3d as o3d
 
 matplotlib.use("Agg")
-from jrl2.collision_detection_single_scene import SingleSceneCollisionChecker
+from jrl2.collisions import SingleSceneCollisionChecker
 from jrl2.visualization import visualize_scene
 from jrl2.robots import Panda as Jrl2Panda
-from jrl2.math_utils import get_translated_pose
+from jrl2.types import get_translated_pose
 from jrl.robots import Panda
 from deoxys.utils.yaml_config import YamlConfig
 from deoxys.franka_interface import FrankaInterface

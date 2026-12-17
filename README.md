@@ -47,9 +47,8 @@ pip install https://download.stereolabs.com/zedsdk/5.6/whl/linux_x86_64/pyzed-5.
 # Teleoperation + log demonstrations [Option 1]
 conda activate panda_utils
 python scripts/log_demonstration.py \
-  --output_dir /home/jm/Desktop/data/ --description Dec16_calibration \
-  --recording_rate_hz 20.0 --camera_ids zed zed2i --zed_resolution VGA --show-camera-feed
-  # --recording_rate_hz 20.0 --camera_ids zed zed2i zedm --zed_resolution VGA --show-camera-feed
+  --output_dir /home/jm/Desktop/data/ --description Dec16_calibration_ZED2i \
+  --recording_rate_hz 10.0 --camera_ids zed2i --zed_resolution VGA --show-camera-feed
 
 # Teleoperation only [Option 2]
 python scripts/run_teleop.py
