@@ -509,15 +509,13 @@ def read_line(prompt: str, refresh: Callable[[], None] | None = None, poll_s: fl
     if refresh is None:
         return input(prompt)
     print(prompt, end="", flush=True)
-    chars: list[str] = []
     while True:
         refresh()
-        if select.select([sys.stdin], [], [], poll_s)[0] != [sys.stdin]:
-            continue
-        ch = sys.stdin.read(1)
-        if ch in ("\n", ""):
-            return "".join(chars)
-        chars.append(ch)
+        if select.select([sys.stdin], [], [], poll_s)[0] == [sys.stdin]:
+            # The whole line is readable once select fires (canonical mode). Read it in one call: reading one
+            # character at a time leaves the rest of the line in sys.stdin's buffer, where select can't see it, so
+            # "n" + Enter would never return.
+            return sys.stdin.readline().rstrip("\n")
 
 
 def main() -> int:
